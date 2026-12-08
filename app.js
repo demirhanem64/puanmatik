@@ -1,12 +1,70 @@
 document.addEventListener('DOMContentLoaded', () => {
-    // --- State ---
-    let gameState = {
-        players: [
+    // --- Constants ---
+    const MAX_ENTRY_SCORE = 999999;
+    const MAX_ROUND = 9999;
+    const MAX_PLAYER_NAME_LENGTH = 30;
+    const MAX_ENTRY_TIMESTAMP = Number.MAX_SAFE_INTEGER - 1000000;
+    const STORAGE_KEY = 'puanmatik_state_v3';
+    const VALID_INPUT_MODES = new Set(['penalty', 'reward']);
+    const VALID_PLAYER_IDS = new Set([0, 1, 2, 3]);
+
+    let lastEntryTimestamp = 0;
+
+    function createDefaultPlayers() {
+        return [
             { id: 0, name: 'Oyuncu 1', score: 0, history: [], isCik: false },
             { id: 1, name: 'Oyuncu 2', score: 0, history: [], isCik: false },
             { id: 2, name: 'Oyuncu 3', score: 0, history: [], isCik: false },
             { id: 3, name: 'Oyuncu 4', score: 0, history: [], isCik: false }
-        ],
+        ];
+    }
+
+    function isPlainObject(value) {
+        return value !== null && typeof value === 'object' && !Array.isArray(value);
+    }
+
+    function parseStrictPositiveInt(raw, max) {
+        if (typeof raw !== 'number' && typeof raw !== 'string') {
+            return null;
+        }
+        const str = String(raw).trim();
+        if (!/^[1-9]\d*$/.test(str)) {
+            return null;
+        }
+        const n = Number(str);
+        if (!Number.isSafeInteger(n) || n < 1 || n > max) {
+            return null;
+        }
+        return n;
+    }
+
+    function isValidHistoryEntry(item) {
+        return isPlainObject(item)
+            && VALID_INPUT_MODES.has(item.type)
+            && Number.isSafeInteger(item.value)
+            && item.value >= 1
+            && item.value <= MAX_ENTRY_SCORE
+            && Number.isSafeInteger(item.round)
+            && item.round >= 1
+            && item.round <= MAX_ROUND;
+    }
+
+    function getEntryDelta(item) {
+        if (!isValidHistoryEntry(item)) return 0;
+        if (item.type === 'penalty') return item.value;
+        if (item.type === 'reward') return -item.value;
+        return 0;
+    }
+
+    function generateEntryTimestamp() {
+        const now = Date.now();
+        lastEntryTimestamp = now > lastEntryTimestamp ? now : lastEntryTimestamp + 1;
+        return lastEntryTimestamp;
+    }
+
+    // --- State ---
+    let gameState = {
+        players: createDefaultPlayers(),
         round: 1,
         viewedRound: 1,
         activePlayerId: null,
@@ -58,34 +116,129 @@ document.addEventListener('DOMContentLoaded', () => {
     const cikIndicator = document.getElementById('cikIndicator');
 
     // --- Initialization ---
+    function sanitizeSavedState(parsed) {
+        if (!isPlainObject(parsed) || !Array.isArray(parsed.players) || parsed.players.length !== 4) {
+            return null;
+        }
+
+        const templates = createDefaultPlayers();
+        const seenTimestamps = new Set();
+        let maxTimestamp = lastEntryTimestamp;
+        const sanitizedPlayers = [];
+
+        for (const template of templates) {
+            const rawPlayer = parsed.players.find(p => isPlainObject(p) && p.id === template.id);
+            if (!rawPlayer) {
+                return null;
+            }
+
+            let sanitizedName = template.name;
+            if (typeof rawPlayer.name === 'string') {
+                const trimmed = rawPlayer.name.trim();
+                if (trimmed.length > 0 && trimmed.length <= MAX_PLAYER_NAME_LENGTH) {
+                    sanitizedName = trimmed;
+                }
+            }
+
+            const sanitizedHistory = [];
+            if (Array.isArray(rawPlayer.history)) {
+                for (const rawEntry of rawPlayer.history) {
+                    if (!isPlainObject(rawEntry)) continue;
+
+                    const type = VALID_INPUT_MODES.has(rawEntry.type) ? rawEntry.type : null;
+                    const value = parseStrictPositiveInt(rawEntry.value, MAX_ENTRY_SCORE);
+                    const rawRound = rawEntry.round === undefined ? 1 : rawEntry.round;
+                    const round = parseStrictPositiveInt(rawRound, MAX_ROUND);
+                    let timestamp = parseStrictPositiveInt(rawEntry.timestamp, MAX_ENTRY_TIMESTAMP);
+
+                    if (type === null || value === null || round === null || timestamp === null) {
+                        continue;
+                    }
+
+                    if (seenTimestamps.has(timestamp)) {
+                        const nextTs = Math.max(maxTimestamp, timestamp) + 1;
+                        if (!Number.isSafeInteger(nextTs) || nextTs > MAX_ENTRY_TIMESTAMP) {
+                            continue;
+                        }
+                        timestamp = nextTs;
+                    }
+                    if (timestamp > maxTimestamp) {
+                        maxTimestamp = timestamp;
+                    }
+                    seenTimestamps.add(timestamp);
+
+                    sanitizedHistory.push({
+                        timestamp,
+                        value,
+                        type,
+                        round
+                    });
+                }
+            }
+
+            const sanitizedPlayer = {
+                id: template.id,
+                name: sanitizedName,
+                score: 0,
+                history: sanitizedHistory,
+                isCik: Boolean(rawPlayer.isCik)
+            };
+            recalculatePlayerScore(sanitizedPlayer);
+            sanitizedPlayers.push(sanitizedPlayer);
+        }
+
+        const sanitizedRound = parseStrictPositiveInt(parsed.round, MAX_ROUND) ?? 1;
+        const parsedViewedRound = parseStrictPositiveInt(parsed.viewedRound, sanitizedRound);
+        const sanitizedViewedRound = parsedViewedRound ?? sanitizedRound;
+        const sanitizedDealerId = VALID_PLAYER_IDS.has(parsed.dealerId) ? parsed.dealerId : null;
+
+        lastEntryTimestamp = maxTimestamp;
+
+        return {
+            players: sanitizedPlayers,
+            round: sanitizedRound,
+            viewedRound: sanitizedViewedRound,
+            dealerId: sanitizedDealerId
+        };
+    }
+
     function init() {
-        const savedData = sessionStorage.getItem('puanmatik_state_v3');
+        let savedData = null;
+        try {
+            savedData = sessionStorage.getItem(STORAGE_KEY);
+        } catch (e) {
+            console.error('Cache read error', e);
+        }
+
         if (savedData) {
             try {
                 const parsed = JSON.parse(savedData);
-                gameState.players = parsed.players.map(p => ({
-                    ...p,
-                    history: (p.history || []).map(h => ({
-                        ...h,
-                        round: h.round || 1 // Support legacy data
-                    }))
-                }));
-                gameState.round = parsed.round || 1;
-                gameState.viewedRound = gameState.round; // Default to current round
-                gameState.dealerId = parsed.dealerId !== undefined ? parsed.dealerId : null;
+                const sanitized = sanitizeSavedState(parsed);
+                if (sanitized) {
+                    gameState.players = sanitized.players;
+                    gameState.round = sanitized.round;
+                    gameState.viewedRound = sanitized.viewedRound;
+                    gameState.dealerId = sanitized.dealerId;
+                } else {
+                    console.warn('Invalid saved state schema; falling back to default state.');
+                }
             } catch (e) {
-                console.error("Cache parsing error", e);
+                console.error('Cache parsing error', e);
             }
         }
         updateUI();
     }
 
     function saveState() {
-        sessionStorage.setItem('puanmatik_state_v3', JSON.stringify({
-            players: gameState.players,
-            round: gameState.round,
-            dealerId: gameState.dealerId
-        }));
+        try {
+            sessionStorage.setItem(STORAGE_KEY, JSON.stringify({
+                players: gameState.players,
+                round: gameState.round,
+                dealerId: gameState.dealerId
+            }));
+        } catch (e) {
+            console.error('Cache write error', e);
+        }
     }
 
     // --- UI Updates ---
@@ -134,14 +287,37 @@ document.addEventListener('DOMContentLoaded', () => {
 
             if (historyPreview) {
                 // Filter history by viewed round
-                const roundHistory = player.history.filter(h => h.round === gameState.viewedRound);
+                const roundHistory = player.history.filter(
+                    h => h.round === gameState.viewedRound && isValidHistoryEntry(h)
+                );
                 const allItems = roundHistory.slice().reverse();
-                historyPreview.innerHTML = allItems.map(item => `
-                    <div class="history-item-mini">
-                        <span class="history-val-${item.type}">${item.type === 'penalty' ? '+' : '-'}${item.value}</span>
-                        <span>${item.type === 'penalty' ? 'Ceza' : 'Ödül'}</span>
-                    </div>
-                `).join('') || `<div style="opacity:0.3; font-size:0.7rem;">${gameState.viewedRound}. Turda işlem yok</div>`;
+                const fragment = document.createDocumentFragment();
+
+                if (allItems.length === 0) {
+                    const emptyEl = document.createElement('div');
+                    emptyEl.style.opacity = '0.3';
+                    emptyEl.style.fontSize = '0.7rem';
+                    emptyEl.textContent = `${gameState.viewedRound}. Turda işlem yok`;
+                    fragment.appendChild(emptyEl);
+                } else {
+                    allItems.forEach(item => {
+                        const isPenalty = item.type === 'penalty';
+                        const row = document.createElement('div');
+                        row.className = 'history-item-mini';
+
+                        const valSpan = document.createElement('span');
+                        valSpan.className = isPenalty ? 'history-val-penalty' : 'history-val-reward';
+                        valSpan.textContent = `${isPenalty ? '+' : '-'}${item.value}`;
+
+                        const labelSpan = document.createElement('span');
+                        labelSpan.textContent = isPenalty ? 'Ceza' : 'Ödül';
+
+                        row.append(valSpan, labelSpan);
+                        fragment.appendChild(row);
+                    });
+                }
+
+                historyPreview.replaceChildren(fragment);
             }
 
             // Update Cik Toggle UI
@@ -177,7 +353,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function updateLosingProbabilities() {
         const players = gameState.players;
-        const scores = players.map(p => Number(p.score) || 0);
+        const scores = players.map(p => (Number.isFinite(p.score) ? p.score : 0));
         const minScore = Math.min(...scores);
         const maxScore = Math.max(...scores);
         const allZero = scores.every(s => s === 0);
@@ -211,79 +387,130 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function renderHistoryList() {
-        if (gameState.activePlayerId === null) return;
+        if (gameState.activePlayerId === null || !historyContainer) return;
 
         const player = gameState.players.find(p => p.id === gameState.activePlayerId);
+        if (!player) return;
+
         // Only show items from the round being viewed
-        const roundHistory = player.history.filter(h => h.round === gameState.viewedRound);
+        const roundHistory = player.history.filter(
+            h => h.round === gameState.viewedRound && isValidHistoryEntry(h)
+        );
+        const fragment = document.createDocumentFragment();
 
         if (roundHistory.length === 0) {
-            historyContainer.innerHTML = `<p style="text-align:center; color:var(--text-secondary); font-size:0.8rem; padding: 1rem;">${gameState.viewedRound}. Turda henüz işlem yok.</p>`;
+            const emptyMsg = document.createElement('p');
+            emptyMsg.style.textAlign = 'center';
+            emptyMsg.style.color = 'var(--text-secondary)';
+            emptyMsg.style.fontSize = '0.8rem';
+            emptyMsg.style.padding = '1rem';
+            emptyMsg.textContent = `${gameState.viewedRound}. Turda henüz işlem yok.`;
+            fragment.appendChild(emptyMsg);
+            historyContainer.replaceChildren(fragment);
             return;
         }
 
-        historyContainer.innerHTML = `
-            <div style="font-size:0.7rem; color:var(--accent-secondary); margin-bottom:0.5rem; text-align:center; opacity:0.8;">
-                ${gameState.viewedRound}. Tur İşlemleri
-            </div>
-        ` + roundHistory.slice().reverse().map(item => `
-            <div class="history-row">
-                <div class="history-info">
-                    <span class="history-type-tag type-${item.type}">${item.type === 'penalty' ? '+' : '-'}${item.value}</span>
-                    <span style="font-size: 0.9rem; font-weight:600;">${item.type === 'penalty' ? 'Ceza' : 'Ödül'}</span>
-                </div>
-                <div class="history-actions">
-                    <button class="action-btn edit" data-entry-id="${item.timestamp}" title="Düzenle">✎</button>
-                    <button class="action-btn delete" data-entry-id="${item.timestamp}" title="Sil">🗑</button>
-                </div>
-            </div>
-        `).join('');
+        const header = document.createElement('div');
+        header.style.fontSize = '0.7rem';
+        header.style.color = 'var(--accent-secondary)';
+        header.style.marginBottom = '0.5rem';
+        header.style.textAlign = 'center';
+        header.style.opacity = '0.8';
+        header.textContent = `${gameState.viewedRound}. Tur İşlemleri`;
+        fragment.appendChild(header);
 
-        // Attach listeners
-        historyContainer.querySelectorAll('.action-btn.delete').forEach(btn => {
-            btn.addEventListener('click', (e) => {
+        roundHistory.slice().reverse().forEach(item => {
+            const isPenalty = item.type === 'penalty';
+
+            const row = document.createElement('div');
+            row.className = 'history-row';
+
+            const info = document.createElement('div');
+            info.className = 'history-info';
+
+            const tag = document.createElement('span');
+            tag.className = `history-type-tag ${isPenalty ? 'type-penalty' : 'type-reward'}`;
+            tag.textContent = `${isPenalty ? '+' : '-'}${item.value}`;
+
+            const label = document.createElement('span');
+            label.style.fontSize = '0.9rem';
+            label.style.fontWeight = '600';
+            label.textContent = isPenalty ? 'Ceza' : 'Ödül';
+
+            info.append(tag, label);
+
+            const actions = document.createElement('div');
+            actions.className = 'history-actions';
+
+            const editBtn = document.createElement('button');
+            editBtn.type = 'button';
+            editBtn.className = 'action-btn edit';
+            editBtn.dataset.entryId = String(item.timestamp);
+            editBtn.dataset.playerId = String(player.id);
+            editBtn.title = 'Düzenle';
+            editBtn.textContent = '✎';
+            editBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
-                deleteHistoryEntry(player.id, parseInt(btn.dataset.entryId));
+                editHistoryEntry(player.id, item.timestamp);
             });
+
+            const deleteBtn = document.createElement('button');
+            deleteBtn.type = 'button';
+            deleteBtn.className = 'action-btn delete';
+            deleteBtn.dataset.entryId = String(item.timestamp);
+            deleteBtn.dataset.playerId = String(player.id);
+            deleteBtn.title = 'Sil';
+            deleteBtn.textContent = '🗑';
+            deleteBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                deleteHistoryEntry(player.id, item.timestamp);
+            });
+
+            actions.append(editBtn, deleteBtn);
+            row.append(info, actions);
+            fragment.appendChild(row);
         });
 
-        historyContainer.querySelectorAll('.action-btn.edit').forEach(btn => {
-            btn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                editHistoryEntry(player.id, parseInt(btn.dataset.entryId));
-            });
-        });
+        historyContainer.replaceChildren(fragment);
     }
 
     function renderGlobalHistoryList() {
-        if (gameState.players.every(p => p.history.length === 0)) {
-            globalHistoryContainer.innerHTML = '<p style="text-align:center; color:var(--text-secondary); padding: 2rem;">Henüz kayıtlı işlem bulunamadı.</p>';
-            return;
-        }
+        if (!globalHistoryContainer) return;
 
         // Group by round
-        const rounds = {};
+        const rounds = Object.create(null);
         gameState.players.forEach(player => {
             player.history.forEach(item => {
-                if (!rounds[item.round]) rounds[item.round] = {};
+                if (!isValidHistoryEntry(item)) return;
+                if (!rounds[item.round]) rounds[item.round] = Object.create(null);
                 if (!rounds[item.round][player.id]) rounds[item.round][player.id] = [];
                 rounds[item.round][player.id].push(item);
             });
         });
 
-        const sortedRounds = Object.keys(rounds).sort((a, b) => b - a);
+        const sortedRounds = Object.keys(rounds).sort((a, b) => Number(b) - Number(a));
+        const fragment = document.createDocumentFragment();
 
-        globalHistoryContainer.innerHTML = sortedRounds.map(rNum => {
+        if (sortedRounds.length === 0) {
+            const emptyMsg = document.createElement('p');
+            emptyMsg.style.textAlign = 'center';
+            emptyMsg.style.color = 'var(--text-secondary)';
+            emptyMsg.style.padding = '2rem';
+            emptyMsg.textContent = 'Henüz kayıtlı işlem bulunamadı.';
+            fragment.appendChild(emptyMsg);
+            globalHistoryContainer.replaceChildren(fragment);
+            return;
+        }
+
+        sortedRounds.forEach(rNum => {
             // Calculate totals for this round
-            const roundTotals = {};
+            const roundTotals = Object.create(null);
             let minRoundScore = Infinity;
             let roundWinnerId = null;
 
             // Calculate exact score changes for this round
             Object.keys(rounds[rNum]).forEach(pId => {
-                const total = rounds[rNum][pId].reduce((sum, item) => {
-                    return item.type === 'penalty' ? sum + item.value : sum - item.value;
-                }, 0);
+                const total = rounds[rNum][pId].reduce((sum, item) => sum + getEntryDelta(item), 0);
                 roundTotals[pId] = total;
 
                 // Lowest (or most negative) change is the "winner" for that round
@@ -294,77 +521,157 @@ document.addEventListener('DOMContentLoaded', () => {
             });
 
             // Handle case where everyone has the same score (greater than 1 player)
-            const entriesCount = Object.values(roundTotals).length;
-            const allSame = entriesCount > 1 && Object.values(roundTotals).every(v => v === minRoundScore);
-            const allZero = Object.values(roundTotals).every(v => v === 0);
+            const totalValues = Object.values(roundTotals);
+            const entriesCount = totalValues.length;
+            const allSame = entriesCount > 1 && totalValues.every(v => v === minRoundScore);
+            const allZero = totalValues.every(v => v === 0);
             if (allSame || allZero) roundWinnerId = null;
 
-            const winnerPlayer = roundWinnerId ? gameState.players.find(p => p.id === parseInt(roundWinnerId)) : null;
-            const winnerMarkup = winnerPlayer ? `<span style="color:var(--success); font-size: 0.9em; margin-left: 10px;">- ${winnerPlayer.name} 🏆</span>` : '';
+            const winnerPlayer = roundWinnerId !== null
+                ? gameState.players.find(p => p.id === parseInt(roundWinnerId, 10))
+                : null;
 
-            return `
-            <div class="round-group">
-                <div class="round-group-title">
-                    <span>${rNum}. TUR ${winnerMarkup}</span>
-                </div>
-                ${Object.keys(rounds[rNum]).map(pId => {
-                const player = gameState.players.find(p => p.id === parseInt(pId));
+            const roundGroup = document.createElement('div');
+            roundGroup.className = 'round-group';
+
+            const roundTitle = document.createElement('div');
+            roundTitle.className = 'round-group-title';
+
+            const titleSpan = document.createElement('span');
+            titleSpan.append(document.createTextNode(`${rNum}. TUR`));
+            if (winnerPlayer) {
+                titleSpan.append(document.createTextNode(' '));
+                const winnerSpan = document.createElement('span');
+                winnerSpan.style.color = 'var(--success)';
+                winnerSpan.style.fontSize = '0.9em';
+                winnerSpan.style.marginLeft = '10px';
+                winnerSpan.textContent = `- ${winnerPlayer.name} 🏆`;
+                titleSpan.append(winnerSpan);
+            }
+            roundTitle.appendChild(titleSpan);
+            roundGroup.appendChild(roundTitle);
+
+            Object.keys(rounds[rNum]).forEach(pId => {
+                const playerId = parseInt(pId, 10);
+                const player = gameState.players.find(p => p.id === playerId);
+                if (!player) return;
+
                 const pTotal = roundTotals[pId];
-                return `
-                        <div class="player-history-group">
-                            <div class="player-group-name" style="display:flex; justify-content:space-between; align-items:center;">
-                                <div><span style="color:var(--accent-primary)">●</span> ${player.name}</div>
-                                <div style="font-size: 0.9em; color: ${pTotal < 0 ? 'var(--success)' : 'var(--danger)'};">
-                                    ${pTotal > 0 ? '+' : ''}${pTotal} Puan
-                                </div>
-                            </div>
-                            ${rounds[rNum][pId].map(item => `
-                                <div class="history-row" style="padding: 0.6rem; margin-bottom: 0.4rem;">
-                                    <div class="history-info">
-                                        <span class="history-type-tag type-${item.type}" style="font-size:0.7rem;">${item.type === 'penalty' ? '+' : '-'}${item.value}</span>
-                                    </div>
-                                    <div class="history-actions">
-                                        <button class="action-btn edit" data-player-id="${pId}" data-entry-id="${item.timestamp}" style="font-size:0.9rem;">✎</button>
-                                        <button class="action-btn delete" data-player-id="${pId}" data-entry-id="${item.timestamp}" style="font-size:0.9rem;">🗑</button>
-                                    </div>
-                                </div>
-                            `).join('')}
-                        </div>
-                    `;
-                 }).join('')}
-            </div>
-        `}).join('');
 
-        // Attach listeners for global modal
-        globalHistoryContainer.querySelectorAll('.action-btn.delete').forEach(btn => {
-            btn.addEventListener('click', () => {
-                deleteHistoryEntry(parseInt(btn.dataset.playerId), parseInt(btn.dataset.entryId));
-                renderGlobalHistoryList();
+                const playerGroup = document.createElement('div');
+                playerGroup.className = 'player-history-group';
+
+                const playerHeader = document.createElement('div');
+                playerHeader.className = 'player-group-name';
+                playerHeader.style.display = 'flex';
+                playerHeader.style.justifyContent = 'space-between';
+                playerHeader.style.alignItems = 'center';
+
+                const nameBox = document.createElement('div');
+                const dotSpan = document.createElement('span');
+                dotSpan.style.color = 'var(--accent-primary)';
+                dotSpan.textContent = '●';
+                nameBox.append(dotSpan, document.createTextNode(` ${player.name}`));
+
+                const totalBox = document.createElement('div');
+                totalBox.style.fontSize = '0.9em';
+                totalBox.style.color = pTotal < 0 ? 'var(--success)' : 'var(--danger)';
+                totalBox.textContent = `${pTotal > 0 ? '+' : ''}${pTotal} Puan`;
+
+                playerHeader.append(nameBox, totalBox);
+                playerGroup.appendChild(playerHeader);
+
+                rounds[rNum][pId].forEach(item => {
+                    const isPenalty = item.type === 'penalty';
+
+                    const row = document.createElement('div');
+                    row.className = 'history-row';
+                    row.style.padding = '0.6rem';
+                    row.style.marginBottom = '0.4rem';
+
+                    const info = document.createElement('div');
+                    info.className = 'history-info';
+
+                    const tag = document.createElement('span');
+                    tag.className = `history-type-tag ${isPenalty ? 'type-penalty' : 'type-reward'}`;
+                    tag.style.fontSize = '0.7rem';
+                    tag.textContent = `${isPenalty ? '+' : '-'}${item.value}`;
+
+                    info.appendChild(tag);
+
+                    const actions = document.createElement('div');
+                    actions.className = 'history-actions';
+
+                    const editBtn = document.createElement('button');
+                    editBtn.type = 'button';
+                    editBtn.className = 'action-btn edit';
+                    editBtn.dataset.playerId = String(player.id);
+                    editBtn.dataset.entryId = String(item.timestamp);
+                    editBtn.style.fontSize = '0.9rem';
+                    editBtn.title = 'Düzenle';
+                    editBtn.textContent = '✎';
+                    editBtn.addEventListener('click', () => {
+                        editHistoryEntry(player.id, item.timestamp);
+                        renderGlobalHistoryList();
+                    });
+
+                    const deleteBtn = document.createElement('button');
+                    deleteBtn.type = 'button';
+                    deleteBtn.className = 'action-btn delete';
+                    deleteBtn.dataset.playerId = String(player.id);
+                    deleteBtn.dataset.entryId = String(item.timestamp);
+                    deleteBtn.style.fontSize = '0.9rem';
+                    deleteBtn.title = 'Sil';
+                    deleteBtn.textContent = '🗑';
+                    deleteBtn.addEventListener('click', () => {
+                        deleteHistoryEntry(player.id, item.timestamp);
+                        renderGlobalHistoryList();
+                    });
+
+                    actions.append(editBtn, deleteBtn);
+                    row.append(info, actions);
+                    playerGroup.appendChild(row);
+                });
+
+                roundGroup.appendChild(playerGroup);
             });
+
+            fragment.appendChild(roundGroup);
         });
 
-        globalHistoryContainer.querySelectorAll('.action-btn.edit').forEach(btn => {
-            btn.addEventListener('click', () => {
-                editHistoryEntry(parseInt(btn.dataset.playerId), parseInt(btn.dataset.entryId));
-                renderGlobalHistoryList();
-            });
-        });
+        globalHistoryContainer.replaceChildren(fragment);
     }
 
     // --- Actions ---
     function editPlayerName(playerId) {
         const player = gameState.players.find(p => p.id === playerId);
+        if (!player) return;
+
         const newName = prompt(`${player.name} için yeni isim girin:`, player.name);
-        if (newName !== null && newName.trim() !== "") {
-            player.name = newName.trim();
-            updateUI();
-            saveState();
+        if (newName === null) return;
+
+        const trimmedName = newName.trim();
+        if (trimmedName.length === 0) {
+            alert('Oyuncu adı boş olamaz.');
+            return;
         }
+        if (trimmedName.length > MAX_PLAYER_NAME_LENGTH) {
+            alert(`Oyuncu adı en fazla ${MAX_PLAYER_NAME_LENGTH} karakter olabilir.`);
+            return;
+        }
+
+        player.name = trimmedName;
+        updateUI();
+        saveState();
     }
 
     function deleteHistoryEntry(playerId, timestamp) {
-        if (!confirm('Bu işlemi silmek istediğinize emin misiniz?')) return;
         const player = gameState.players.find(p => p.id === playerId);
+        if (!player) return;
+        const entry = player.history.find(item => item.timestamp === timestamp);
+        if (!entry) return;
+
+        if (!confirm('Bu işlemi silmek istediğinize emin misiniz?')) return;
         player.history = player.history.filter(item => item.timestamp !== timestamp);
         recalculatePlayerScore(player);
         updateUI();
@@ -374,25 +681,37 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function editHistoryEntry(playerId, timestamp) {
         const player = gameState.players.find(p => p.id === playerId);
+        if (!player) return;
         const entry = player.history.find(item => item.timestamp === timestamp);
-        const newValue = prompt(`Yeni değeri girin (${entry.type === 'penalty' ? 'Ceza' : 'Ödül'}):`, entry.value);
+        if (!entry) return;
 
-        if (newValue !== null && !isNaN(parseInt(newValue))) {
-            entry.value = Math.abs(parseInt(newValue));
-            recalculatePlayerScore(player);
-            updateUI();
-            saveState();
-            renderHistoryList();
+        const newValue = prompt(`Yeni değeri girin (${entry.type === 'penalty' ? 'Ceza' : 'Ödül'}):`, String(entry.value));
+        if (newValue === null) return;
+
+        const parsedValue = parseStrictPositiveInt(newValue, MAX_ENTRY_SCORE);
+        if (parsedValue === null) {
+            alert(`Lütfen 1 ile ${MAX_ENTRY_SCORE} arasında geçerli bir tam sayı girin.`);
+            return;
         }
+
+        entry.value = parsedValue;
+        recalculatePlayerScore(player);
+        updateUI();
+        saveState();
+        renderHistoryList();
     }
 
     function recalculatePlayerScore(player) {
-        player.score = player.history.reduce((total, item) => {
-            return item.type === 'penalty' ? total + item.value : total - item.value;
-        }, 0);
+        if (!player || !Array.isArray(player.history)) return;
+        player.score = player.history.reduce((total, item) => total + getEntryDelta(item), 0);
     }
 
     function nextRound() {
+        if (gameState.round >= MAX_ROUND) {
+            alert(`Maksimum tur sayısına (${MAX_ROUND}) ulaşıldı.`);
+            return;
+        }
+
         if (confirm('Turu bitirip yeni tura geçmek istediğinize emin misiniz?')) {
             gameState.round++;
             gameState.viewedRound = gameState.round;
@@ -405,7 +724,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     '0': 2, // Top -> Left
                     '2': 1  // Left -> Bottom
                 };
-                gameState.dealerId = rotationMap[gameState.dealerId];
+                gameState.dealerId = Object.prototype.hasOwnProperty.call(rotationMap, String(gameState.dealerId))
+                    ? rotationMap[String(gameState.dealerId)]
+                    : null;
             }
 
             updateUI();
@@ -437,6 +758,9 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function openPlayerModal(playerId) {
+        const player = gameState.players.find(p => p.id === playerId);
+        if (!player) return;
+
         // Only allow adding scores to the current round
         if (gameState.viewedRound !== gameState.round) {
             openPastRoundModal(playerId);
@@ -447,7 +771,6 @@ document.addEventListener('DOMContentLoaded', () => {
         gameState.currentInput = '0';
         gameState.inputMode = 'penalty';
 
-        const player = gameState.players.find(p => p.id === playerId);
         modalPlayerName.textContent = player.name;
 
         penaltyBtn.classList.add('active');
@@ -471,23 +794,49 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function openPastRoundModal(playerId) {
         const player = gameState.players.find(p => p.id === playerId);
-        const roundHistory = player.history.filter(h => h.round === gameState.viewedRound);
+        if (!player || !pastHistoryContainer) return;
+
+        const roundHistory = player.history.filter(
+            h => h.round === gameState.viewedRound && isValidHistoryEntry(h)
+        );
 
         pastModalPlayerName.textContent = player.name;
         pastModalRoundInfo.textContent = `${gameState.viewedRound}. Tur Geçmişi`;
 
+        const fragment = document.createDocumentFragment();
         if (roundHistory.length === 0) {
-            pastHistoryContainer.innerHTML = '<p style="text-align:center; color:var(--text-secondary); padding: 1rem;">Bu turda işlem yok.</p>';
+            const emptyMsg = document.createElement('p');
+            emptyMsg.style.textAlign = 'center';
+            emptyMsg.style.color = 'var(--text-secondary)';
+            emptyMsg.style.padding = '1rem';
+            emptyMsg.textContent = 'Bu turda işlem yok.';
+            fragment.appendChild(emptyMsg);
         } else {
-            pastHistoryContainer.innerHTML = roundHistory.slice().reverse().map(item => `
-                <div class="history-row">
-                    <div class="history-info">
-                        <span class="history-type-tag type-${item.type}">${item.type === 'penalty' ? '+' : '-'}${item.value}</span>
-                        <span style="font-size: 0.9rem; font-weight:600;">${item.type === 'penalty' ? 'Ceza' : 'Ödül'}</span>
-                    </div>
-                </div>
-            `).join('');
+            roundHistory.slice().reverse().forEach(item => {
+                const isPenalty = item.type === 'penalty';
+
+                const row = document.createElement('div');
+                row.className = 'history-row';
+
+                const info = document.createElement('div');
+                info.className = 'history-info';
+
+                const tag = document.createElement('span');
+                tag.className = `history-type-tag ${isPenalty ? 'type-penalty' : 'type-reward'}`;
+                tag.textContent = `${isPenalty ? '+' : '-'}${item.value}`;
+
+                const label = document.createElement('span');
+                label.style.fontSize = '0.9rem';
+                label.style.fontWeight = '600';
+                label.textContent = isPenalty ? 'Ceza' : 'Ödül';
+
+                info.append(tag, label);
+                row.appendChild(info);
+                fragment.appendChild(row);
+            });
         }
+
+        pastHistoryContainer.replaceChildren(fragment);
 
         pastRoundModal.style.display = 'flex';
         document.body.style.overflow = 'hidden';
@@ -502,21 +851,39 @@ document.addEventListener('DOMContentLoaded', () => {
         // Find winner (lowest score)
         const sortedPlayers = [...gameState.players].sort((a, b) => a.score - b.score);
         const winner = sortedPlayers[0];
+        if (!winner) return;
 
         // Update UI
         winnerNameDisplay.textContent = winner.name;
         // Update trophy image path
         trophyImg.src = 'winner_trophy.png';
 
-        rankingList.innerHTML = sortedPlayers.map((player, index) => `
-            <div class="rank-item">
-                <div class="rank-info">
-                    <span class="rank-num">${index + 1}.</span>
-                    <span class="rank-name">${player.name}</span>
-                </div>
-                <span class="rank-score">${player.score}</span>
-            </div>
-        `).join('');
+        const fragment = document.createDocumentFragment();
+        sortedPlayers.forEach((player, index) => {
+            const rankItem = document.createElement('div');
+            rankItem.className = 'rank-item';
+
+            const rankInfo = document.createElement('div');
+            rankInfo.className = 'rank-info';
+
+            const rankNum = document.createElement('span');
+            rankNum.className = 'rank-num';
+            rankNum.textContent = `${index + 1}.`;
+
+            const rankName = document.createElement('span');
+            rankName.className = 'rank-name';
+            rankName.textContent = player.name;
+
+            rankInfo.append(rankNum, rankName);
+
+            const rankScore = document.createElement('span');
+            rankScore.className = 'rank-score';
+            rankScore.textContent = String(player.score);
+
+            rankItem.append(rankInfo, rankScore);
+            fragment.appendChild(rankItem);
+        });
+        rankingList.replaceChildren(fragment);
 
         resultsModal.style.display = 'flex';
         document.body.style.overflow = 'hidden';
@@ -534,12 +901,11 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function handleNumClick(val) {
+        if (typeof val !== 'string' || !/^[0-9]$/.test(val)) return;
         if (gameState.currentInput === '0') {
             gameState.currentInput = val;
-        } else {
-            if (gameState.currentInput.length < 6) { // Safety limit
-                gameState.currentInput += val;
-            }
+        } else if (gameState.currentInput.length < 6) { // Safety limit (<= MAX_ENTRY_SCORE)
+            gameState.currentInput += val;
         }
         updateModalDisplay();
     }
@@ -559,6 +925,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function switchMode(mode) {
+        if (!VALID_INPUT_MODES.has(mode)) return;
         gameState.inputMode = mode;
         if (mode === 'penalty') {
             penaltyBtn.classList.add('active');
@@ -570,16 +937,30 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function saveScore() {
-        const value = parseInt(gameState.currentInput);
-        if (isNaN(value) || value === 0) {
+        if (gameState.currentInput === '0') {
             closePlayerModal();
             return;
         }
 
-        const player = gameState.players.find(p => p.id === gameState.activePlayerId);
+        const value = parseStrictPositiveInt(gameState.currentInput, MAX_ENTRY_SCORE);
+        if (value === null) {
+            alert(`Lütfen 1 ile ${MAX_ENTRY_SCORE} arasında geçerli bir tam sayı girin.`);
+            return;
+        }
+
+        if (!VALID_INPUT_MODES.has(gameState.inputMode)) {
+            return;
+        }
+
+        const targetPlayerId = gameState.activePlayerId;
+        const player = gameState.players.find(p => p.id === targetPlayerId);
+        if (!player) {
+            closePlayerModal();
+            return;
+        }
 
         const entry = {
-            timestamp: Date.now(),
+            timestamp: generateEntryTimestamp(),
             value: value,
             type: gameState.inputMode,
             round: gameState.round
@@ -593,11 +974,11 @@ document.addEventListener('DOMContentLoaded', () => {
         closePlayerModal();
 
         // Animation
-        const card = document.querySelector(`.player-card[data-player-id="${gameState.activePlayerId}"]`);
+        const card = document.querySelector(`.player-card[data-player-id="${targetPlayerId}"]`);
         if (card) {
-            card.style.transform = card.style.transform + ' scale(1.05)';
+            card.style.scale = '1.05';
             setTimeout(() => {
-                card.style.transform = card.style.transform.replace(' scale(1.05)', '');
+                card.style.scale = '';
             }, 200);
         }
     }
@@ -649,7 +1030,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const editBtn = e.target.closest('.edit-name-btn');
         if (editBtn) {
             e.stopPropagation();
-            const id = parseInt(editBtn.dataset.playerId);
+            const id = parseInt(editBtn.dataset.playerId, 10);
             editPlayerName(id);
             return;
         }
@@ -660,13 +1041,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (cikBtn) {
             e.stopPropagation();
-            const id = parseInt(cikBtn.dataset.playerId);
+            const id = parseInt(cikBtn.dataset.playerId, 10);
             toggleCik(id);
             return;
         }
 
         if (card) {
-            const id = parseInt(card.dataset.playerId);
+            const id = parseInt(card.dataset.playerId, 10);
             openPlayerModal(id);
             return;
         }
@@ -688,6 +1069,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function toggleCik(playerId) {
         const player = gameState.players.find(p => p.id === playerId);
+        if (!player) return;
+
         player.isCik = !player.isCik;
         
         // Initial Dealer Assignment: If no dealer exists yet, the first person to get Cik becomes the dealer
@@ -700,33 +1083,44 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // Capture and Share Logic
+    let isSharing = false;
     if (shareResultBtn) {
         shareResultBtn.addEventListener('click', async () => {
+            if (isSharing) return;
+
             const resultsContent = document.querySelector('.results-content');
             if (!resultsContent) {
                 console.error("Results content not found for sharing");
                 return;
             }
 
+            isSharing = true;
+            shareResultBtn.disabled = true;
+
             // Temporarily hide elements we don't want in the screenshot
             const actionsDiv = document.querySelector('.results-actions');
             const closeBtn = document.getElementById('closeResultsModal');
+            const originalBtnChildren = Array.from(shareResultBtn.childNodes).map(node => node.cloneNode(true));
+
             if (actionsDiv) actionsDiv.style.visibility = 'hidden';
             if (closeBtn) closeBtn.style.visibility = 'hidden';
 
             // Change Share button text to indicate loading
-            const originalText = shareResultBtn.innerHTML;
-            shareResultBtn.innerHTML = 'Hazırlanıyor...';
-
-            // Wait a tiny bit for the DOM changes (visibility) to apply
-            await new Promise(resolve => setTimeout(resolve, 150));
+            shareResultBtn.replaceChildren(document.createTextNode('Hazırlanıyor...'));
 
             try {
+                // Wait a tiny bit for the DOM changes (visibility) to apply
+                await new Promise(resolve => setTimeout(resolve, 150));
+
+                if (typeof html2canvas !== 'function') {
+                    throw new Error('html2canvas is unavailable');
+                }
+
                 const canvas = await html2canvas(resultsContent, {
                     backgroundColor: '#ffffff', // High-contrast for sharing
                     scale: 3, // Higher resolution for crisp text
                     useCORS: true,
-                    logging: true,
+                    logging: false,
                     onclone: (clonedDoc) => {
                         const clonedContent = clonedDoc.querySelector('.results-content');
                         if (clonedContent) {
@@ -804,39 +1198,45 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                 });
 
-                // Restore hidden elements
+                // Restore hidden elements before share sheet / download
                 if (actionsDiv) actionsDiv.style.visibility = 'visible';
                 if (closeBtn) closeBtn.style.visibility = 'visible';
-                shareResultBtn.innerHTML = originalText;
 
-                canvas.toBlob(async (blob) => {
-                    const file = new File([blob], 'cetele-sonuclar.png', { type: 'image/png' });
+                const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+                if (!blob) {
+                    console.error('Error generating screenshot: canvas.toBlob returned null');
+                    alert('Görsel oluşturulurken bir hata oluştu. Lütfen tekrar deneyin.');
+                    return;
+                }
 
-                    // Only try Web Share API if Mobile/Supported
-                    if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] }) && /Mobi|Android/i.test(navigator.userAgent)) {
-                        try {
-                            await navigator.share({
-                                title: 'Cetele - Oyun Sonucu',
-                                text: 'İşte oyunumuzun sonuçları! 🏆',
-                                files: [file]
-                            });
-                        } catch (err) {
-                            console.log('Share API failed or user cancelled:', err);
-                            fallbackDownload(blob);
-                        }
-                    } else {
-                        // Fallback: direct download for Desktop
+                const file = new File([blob], 'cetele-sonuclar.png', { type: 'image/png' });
+
+                // Only try Web Share API if Mobile/Supported
+                if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] }) && /Mobi|Android/i.test(navigator.userAgent)) {
+                    try {
+                        await navigator.share({
+                            title: 'Cetele - Oyun Sonucu',
+                            text: 'İşte oyunumuzun sonuçları! 🏆',
+                            files: [file]
+                        });
+                    } catch (err) {
+                        console.log('Share API failed or user cancelled:', err);
                         fallbackDownload(blob);
                     }
-                }, 'image/png');
+                } else {
+                    // Fallback: direct download for Desktop
+                    fallbackDownload(blob);
+                }
 
             } catch (error) {
                 console.error('Error generating screenshot:', error);
-                // Restore hidden elements in case of error
+                alert('Görsel oluşturulurken bir hata oluştu. Lütfen tekrar deneyin.');
+            } finally {
                 if (actionsDiv) actionsDiv.style.visibility = 'visible';
                 if (closeBtn) closeBtn.style.visibility = 'visible';
-                shareResultBtn.innerHTML = originalText;
-                alert('Görsel oluşturulurken bir hata oluştu: ' + error.message);
+                shareResultBtn.replaceChildren(...originalBtnChildren);
+                shareResultBtn.disabled = false;
+                isSharing = false;
             }
         });
     }
