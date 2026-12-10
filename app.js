@@ -505,6 +505,16 @@ document.addEventListener('DOMContentLoaded', () => {
         historyContainer.replaceChildren(fragment);
     }
 
+    function formatSignedScore(val) {
+        return val > 0 ? `+${val}` : String(val);
+    }
+
+    function getScoreColor(val) {
+        if (val < 0) return 'var(--success)';
+        if (val === 0) return 'var(--text-secondary)';
+        return 'var(--danger)';
+    }
+
     function renderGlobalHistoryList() {
         if (!globalHistoryContainer) return;
 
@@ -537,37 +547,78 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
+        // Overall Standings Summary Card (lowest score at top)
+        const overallCard = document.createElement('div');
+        overallCard.className = 'round-group overall-standings-card';
+
+        const overallTitle = document.createElement('div');
+        overallTitle.className = 'round-group-title';
+
+        const overallHeading = document.createElement('span');
+        overallHeading.textContent = 'GENEL SIRALAMA';
+
+        const overallSubtitle = document.createElement('span');
+        overallSubtitle.className = 'overall-subtitle';
+        overallSubtitle.textContent = 'Toplam Skor';
+
+        overallTitle.append(overallHeading, overallSubtitle);
+        overallCard.appendChild(overallTitle);
+
+        const sortedStandings = [...gameState.players].sort(
+            (a, b) => (a.score - b.score) || (a.id - b.id)
+        );
+        sortedStandings.forEach((player, idx) => {
+            const row = document.createElement('div');
+            row.className = 'overall-rank-row';
+
+            const left = document.createElement('div');
+            left.className = 'overall-rank-left';
+
+            const rankNum = document.createElement('span');
+            rankNum.className = 'overall-rank-num';
+            rankNum.textContent = `${idx + 1}.`;
+
+            const nameSpan = document.createElement('span');
+            nameSpan.className = 'overall-rank-name';
+            nameSpan.textContent = player.name;
+
+            left.append(rankNum, nameSpan);
+
+            const scoreSpan = document.createElement('span');
+            scoreSpan.className = 'overall-rank-score';
+            scoreSpan.style.color = getScoreColor(player.score);
+            scoreSpan.textContent = `${formatSignedScore(player.score)} Puan`;
+
+            row.append(left, scoreSpan);
+            overallCard.appendChild(row);
+        });
+
+        fragment.appendChild(overallCard);
+
         sortedRounds.forEach(rNum => {
             const roundNumber = parseInt(rNum, 10);
             const hasReward = roundHasReward(roundNumber);
             const patRound = isPatRound(roundNumber);
 
-            // Calculate totals for this round
-            const roundTotals = Object.create(null);
-            let minRoundScore = Infinity;
-            let roundWinnerId = null;
+            const playerSummaries = gameState.players.map(player => {
+                const entries = rounds[rNum][player.id] || [];
+                const total = entries.reduce((sum, item) => sum + getEntryDelta(item), 0);
+                const cumulativeTotal = player.history.reduce((sum, item) => (
+                    isValidHistoryEntry(item) && item.round <= roundNumber
+                        ? sum + getEntryDelta(item)
+                        : sum
+                ), 0);
+                return { player, entries, total, cumulativeTotal };
+            }).sort((a, b) =>
+                (a.total - b.total)
+                || (a.cumulativeTotal - b.cumulativeTotal)
+                || (a.player.id - b.player.id)
+            );
 
-            // Calculate exact score changes for this round
-            Object.keys(rounds[rNum]).forEach(pId => {
-                const total = rounds[rNum][pId].reduce((sum, item) => sum + getEntryDelta(item), 0);
-                roundTotals[pId] = total;
-
-                // Lowest (or most negative) change is the "winner" for that round
-                if (hasReward && total < minRoundScore) {
-                    minRoundScore = total;
-                    roundWinnerId = pId;
-                }
-            });
-
-            // Handle case where everyone has the same score (greater than 1 player)
-            const totalValues = Object.values(roundTotals);
-            const entriesCount = totalValues.length;
-            const allSame = entriesCount > 1 && totalValues.every(v => v === minRoundScore);
-            const allZero = totalValues.every(v => v === 0);
-            if (!hasReward || allSame || allZero) roundWinnerId = null;
-
-            const winnerPlayer = hasReward && roundWinnerId !== null
-                ? gameState.players.find(p => p.id === parseInt(roundWinnerId, 10))
+            const minRoundScore = playerSummaries.length > 0 ? playerSummaries[0].total : 0;
+            const leaders = playerSummaries.filter(s => s.total === minRoundScore);
+            const winnerPlayer = (hasReward && leaders.length === 1 && minRoundScore !== 0)
+                ? leaders[0].player
                 : null;
 
             const roundGroup = document.createElement('div');
@@ -578,7 +629,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             const titleSpan = document.createElement('span');
             titleSpan.append(document.createTextNode(`${rNum}. TUR`));
-            if (hasReward && winnerPlayer) {
+            if (winnerPlayer) {
                 titleSpan.append(document.createTextNode(' '));
                 const winnerSpan = document.createElement('span');
                 winnerSpan.style.color = 'var(--success)';
@@ -596,51 +647,57 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             roundGroup.appendChild(roundTitle);
 
-            const roundPlayerIds = Object.keys(rounds[rNum]);
-            if (roundPlayerIds.length === 0 && patRound) {
-                const patEmptyMsg = document.createElement('div');
-                patEmptyMsg.className = 'round-group-pat-empty';
-                patEmptyMsg.textContent = 'Bu turda puan girişi yapılmadı (PAT).';
-                roundGroup.appendChild(patEmptyMsg);
-            }
-
-            roundPlayerIds.forEach(pId => {
-                const playerId = parseInt(pId, 10);
-                const player = gameState.players.find(p => p.id === playerId);
-                if (!player) return;
-
-                const pTotal = roundTotals[pId];
-
+            playerSummaries.forEach(({ player, entries, total: pTotal, cumulativeTotal }, idx) => {
                 const playerGroup = document.createElement('div');
-                playerGroup.className = 'player-history-group';
+                playerGroup.className = entries.length === 0
+                    ? 'player-history-group player-history-group-empty'
+                    : 'player-history-group';
 
                 const playerHeader = document.createElement('div');
-                playerHeader.className = 'player-group-name';
-                playerHeader.style.display = 'flex';
-                playerHeader.style.justifyContent = 'space-between';
-                playerHeader.style.alignItems = 'center';
+                playerHeader.className = 'player-group-name player-round-header';
+
+                const roundColor = getScoreColor(pTotal);
 
                 const nameBox = document.createElement('div');
+                nameBox.className = 'player-round-name';
+
+                const rankSpan = document.createElement('span');
+                rankSpan.className = 'round-rank-num';
+                rankSpan.textContent = `${idx + 1}.`;
+
                 const dotSpan = document.createElement('span');
-                dotSpan.style.color = 'var(--accent-primary)';
+                dotSpan.className = 'round-player-dot';
+                dotSpan.style.color = roundColor;
                 dotSpan.textContent = '●';
-                nameBox.append(dotSpan, document.createTextNode(` ${player.name}`));
 
-                const totalBox = document.createElement('div');
-                totalBox.style.fontSize = '0.9em';
-                totalBox.style.color = pTotal < 0 ? 'var(--success)' : 'var(--danger)';
-                totalBox.textContent = `${pTotal > 0 ? '+' : ''}${pTotal} Puan`;
+                const labelSpan = document.createElement('span');
+                labelSpan.className = 'round-player-label';
+                labelSpan.textContent = player.name;
 
-                playerHeader.append(nameBox, totalBox);
+                nameBox.append(rankSpan, dotSpan, labelSpan);
+
+                const scoresBox = document.createElement('div');
+                scoresBox.className = 'player-round-scores';
+
+                const roundScoreSpan = document.createElement('span');
+                roundScoreSpan.className = 'round-score-val';
+                roundScoreSpan.style.color = roundColor;
+                roundScoreSpan.textContent = `Tur: ${formatSignedScore(pTotal)}`;
+
+                const totalPill = document.createElement('span');
+                totalPill.className = 'total-score-pill';
+                totalPill.style.color = getScoreColor(cumulativeTotal);
+                totalPill.textContent = `Toplam: ${formatSignedScore(cumulativeTotal)}`;
+
+                scoresBox.append(roundScoreSpan, totalPill);
+                playerHeader.append(nameBox, scoresBox);
                 playerGroup.appendChild(playerHeader);
 
-                rounds[rNum][pId].forEach(item => {
+                entries.forEach(item => {
                     const isPenalty = item.type === 'penalty';
 
                     const row = document.createElement('div');
-                    row.className = 'history-row';
-                    row.style.padding = '0.6rem';
-                    row.style.marginBottom = '0.4rem';
+                    row.className = 'history-row history-row-compact';
 
                     const info = document.createElement('div');
                     info.className = 'history-info';
@@ -650,7 +707,13 @@ document.addEventListener('DOMContentLoaded', () => {
                     tag.style.fontSize = '0.7rem';
                     tag.textContent = `${isPenalty ? '+' : '-'}${item.value}`;
 
-                    info.appendChild(tag);
+                    const label = document.createElement('span');
+                    label.style.fontSize = '0.8rem';
+                    label.style.fontWeight = '600';
+                    label.style.color = 'var(--text-secondary)';
+                    label.textContent = isPenalty ? 'Ceza' : 'Ödül';
+
+                    info.append(tag, label);
 
                     const actions = document.createElement('div');
                     actions.className = 'history-actions';
