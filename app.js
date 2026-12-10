@@ -539,6 +539,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         sortedRounds.forEach(rNum => {
             const roundNumber = parseInt(rNum, 10);
+            const hasReward = roundHasReward(roundNumber);
             const patRound = isPatRound(roundNumber);
 
             // Calculate totals for this round
@@ -552,7 +553,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 roundTotals[pId] = total;
 
                 // Lowest (or most negative) change is the "winner" for that round
-                if (!patRound && total < minRoundScore) {
+                if (hasReward && total < minRoundScore) {
                     minRoundScore = total;
                     roundWinnerId = pId;
                 }
@@ -563,9 +564,9 @@ document.addEventListener('DOMContentLoaded', () => {
             const entriesCount = totalValues.length;
             const allSame = entriesCount > 1 && totalValues.every(v => v === minRoundScore);
             const allZero = totalValues.every(v => v === 0);
-            if (patRound || allSame || allZero) roundWinnerId = null;
+            if (!hasReward || allSame || allZero) roundWinnerId = null;
 
-            const winnerPlayer = !patRound && roundWinnerId !== null
+            const winnerPlayer = hasReward && roundWinnerId !== null
                 ? gameState.players.find(p => p.id === parseInt(roundWinnerId, 10))
                 : null;
 
@@ -577,7 +578,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             const titleSpan = document.createElement('span');
             titleSpan.append(document.createTextNode(`${rNum}. TUR`));
-            if (!patRound && winnerPlayer) {
+            if (hasReward && winnerPlayer) {
                 titleSpan.append(document.createTextNode(' '));
                 const winnerSpan = document.createElement('span');
                 winnerSpan.style.color = 'var(--success)';
