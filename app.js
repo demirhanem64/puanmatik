@@ -73,8 +73,27 @@ document.addEventListener('DOMContentLoaded', () => {
         dealerId: null
     };
 
+    function roundHasReward(roundNum) {
+        return gameState.players.some(player =>
+            Array.isArray(player.history)
+            && player.history.some(
+                item => isValidHistoryEntry(item)
+                    && item.round === roundNum
+                    && item.type === 'reward'
+            )
+        );
+    }
+
+    function isPatRound(roundNum) {
+        return Number.isSafeInteger(roundNum)
+            && roundNum >= 1
+            && roundNum < gameState.round
+            && !roundHasReward(roundNum);
+    }
+
     // --- DOM Elements ---
     const roundCounter = document.getElementById('roundCounter');
+    const roundPatBadge = document.getElementById('roundPatBadge');
     const prevRoundBtn = document.getElementById('prevRoundBtn');
     const nextRoundNavBtn = document.getElementById('nextRoundNavBtn');
     const allHistoryBtn = document.getElementById('allHistoryBtn');
@@ -243,11 +262,16 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // --- UI Updates ---
     function updateUI() {
+        const viewedRoundIsPat = isPatRound(gameState.viewedRound);
 
         if (roundCounter) {
             roundCounter.textContent = gameState.viewedRound;
             // Highlight if viewing past round
             roundCounter.style.color = gameState.viewedRound === gameState.round ? 'var(--accent-primary)' : 'var(--accent-secondary)';
+        }
+
+        if (roundPatBadge) {
+            roundPatBadge.style.display = viewedRoundIsPat ? 'inline-flex' : 'none';
         }
 
         // Cik indicator logic
@@ -295,9 +319,16 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 if (allItems.length === 0) {
                     const emptyEl = document.createElement('div');
-                    emptyEl.style.opacity = '0.3';
                     emptyEl.style.fontSize = '0.7rem';
-                    emptyEl.textContent = `${gameState.viewedRound}. Turda işlem yok`;
+                    if (viewedRoundIsPat) {
+                        emptyEl.style.opacity = '0.9';
+                        emptyEl.style.color = 'var(--warning)';
+                        emptyEl.style.fontWeight = '700';
+                        emptyEl.textContent = `${gameState.viewedRound}. Tur: PAT`;
+                    } else {
+                        emptyEl.style.opacity = '0.3';
+                        emptyEl.textContent = `${gameState.viewedRound}. Turda işlem yok`;
+                    }
                     fragment.appendChild(emptyEl);
                 } else {
                     allItems.forEach(item => {
@@ -488,6 +519,10 @@ document.addEventListener('DOMContentLoaded', () => {
             });
         });
 
+        for (let r = 1; r < gameState.round; r++) {
+            if (!rounds[r]) rounds[r] = Object.create(null);
+        }
+
         const sortedRounds = Object.keys(rounds).sort((a, b) => Number(b) - Number(a));
         const fragment = document.createDocumentFragment();
 
@@ -503,6 +538,9 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         sortedRounds.forEach(rNum => {
+            const roundNumber = parseInt(rNum, 10);
+            const patRound = isPatRound(roundNumber);
+
             // Calculate totals for this round
             const roundTotals = Object.create(null);
             let minRoundScore = Infinity;
@@ -514,7 +552,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 roundTotals[pId] = total;
 
                 // Lowest (or most negative) change is the "winner" for that round
-                if (total < minRoundScore) {
+                if (!patRound && total < minRoundScore) {
                     minRoundScore = total;
                     roundWinnerId = pId;
                 }
@@ -525,9 +563,9 @@ document.addEventListener('DOMContentLoaded', () => {
             const entriesCount = totalValues.length;
             const allSame = entriesCount > 1 && totalValues.every(v => v === minRoundScore);
             const allZero = totalValues.every(v => v === 0);
-            if (allSame || allZero) roundWinnerId = null;
+            if (patRound || allSame || allZero) roundWinnerId = null;
 
-            const winnerPlayer = roundWinnerId !== null
+            const winnerPlayer = !patRound && roundWinnerId !== null
                 ? gameState.players.find(p => p.id === parseInt(roundWinnerId, 10))
                 : null;
 
@@ -539,7 +577,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             const titleSpan = document.createElement('span');
             titleSpan.append(document.createTextNode(`${rNum}. TUR`));
-            if (winnerPlayer) {
+            if (!patRound && winnerPlayer) {
                 titleSpan.append(document.createTextNode(' '));
                 const winnerSpan = document.createElement('span');
                 winnerSpan.style.color = 'var(--success)';
@@ -549,9 +587,23 @@ document.addEventListener('DOMContentLoaded', () => {
                 titleSpan.append(winnerSpan);
             }
             roundTitle.appendChild(titleSpan);
+            if (patRound) {
+                const patBadge = document.createElement('span');
+                patBadge.className = 'pat-badge';
+                patBadge.textContent = 'PAT';
+                roundTitle.appendChild(patBadge);
+            }
             roundGroup.appendChild(roundTitle);
 
-            Object.keys(rounds[rNum]).forEach(pId => {
+            const roundPlayerIds = Object.keys(rounds[rNum]);
+            if (roundPlayerIds.length === 0 && patRound) {
+                const patEmptyMsg = document.createElement('div');
+                patEmptyMsg.className = 'round-group-pat-empty';
+                patEmptyMsg.textContent = 'Bu turda puan girişi yapılmadı (PAT).';
+                roundGroup.appendChild(patEmptyMsg);
+            }
+
+            roundPlayerIds.forEach(pId => {
                 const playerId = parseInt(pId, 10);
                 const player = gameState.players.find(p => p.id === playerId);
                 if (!player) return;
@@ -712,7 +764,12 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
-        if (confirm('Turu bitirip yeni tura geçmek istediğinize emin misiniz?')) {
+        const currentRoundIsPat = !roundHasReward(gameState.round);
+        const confirmMessage = currentRoundIsPat
+            ? 'Bu turda ödül girilmedi. Turu "PAT" olarak bitirip yeni tura geçmek istediğinize emin misiniz?'
+            : 'Turu bitirip yeni tura geçmek istediğinize emin misiniz?';
+
+        if (confirm(confirmMessage)) {
             gameState.round++;
             gameState.viewedRound = gameState.round;
             
@@ -800,8 +857,16 @@ document.addEventListener('DOMContentLoaded', () => {
             h => h.round === gameState.viewedRound && isValidHistoryEntry(h)
         );
 
+        const viewedRoundIsPat = isPatRound(gameState.viewedRound);
+
         pastModalPlayerName.textContent = player.name;
-        pastModalRoundInfo.textContent = `${gameState.viewedRound}. Tur Geçmişi`;
+        pastModalRoundInfo.replaceChildren(document.createTextNode(`${gameState.viewedRound}. Tur Geçmişi`));
+        if (viewedRoundIsPat) {
+            const patBadge = document.createElement('span');
+            patBadge.className = 'pat-badge pat-badge-inline';
+            patBadge.textContent = 'PAT';
+            pastModalRoundInfo.appendChild(patBadge);
+        }
 
         const fragment = document.createDocumentFragment();
         if (roundHistory.length === 0) {
@@ -809,7 +874,7 @@ document.addEventListener('DOMContentLoaded', () => {
             emptyMsg.style.textAlign = 'center';
             emptyMsg.style.color = 'var(--text-secondary)';
             emptyMsg.style.padding = '1rem';
-            emptyMsg.textContent = 'Bu turda işlem yok.';
+            emptyMsg.textContent = viewedRoundIsPat ? 'Bu tur PAT bitti (işlem yok).' : 'Bu turda işlem yok.';
             fragment.appendChild(emptyMsg);
         } else {
             roundHistory.slice().reverse().forEach(item => {
