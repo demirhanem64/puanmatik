@@ -443,6 +443,51 @@ header {
     display: block;
 }
 
+.past-round-score-badge {
+    position: absolute;
+    top: -13px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 0.75rem;
+    font-weight: 800;
+    padding: 3px 10px;
+    border-radius: 999px;
+    white-space: nowrap;
+    z-index: 90;
+    display: none;
+    letter-spacing: 0.3px;
+    font-variant-numeric: tabular-nums;
+    background: #1e293b;
+    border: 1.5px solid var(--glass-border);
+    color: var(--text-secondary);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+    pointer-events: none;
+}
+
+.past-round-score-badge.score-negative {
+    background: #052e16;
+    border-color: var(--success);
+    color: #86efac;
+    box-shadow: 0 4px 12px rgba(34, 197, 94, 0.25);
+}
+
+.past-round-score-badge.score-positive {
+    background: #450a0a;
+    border-color: var(--danger);
+    color: #fca5a5;
+    box-shadow: 0 4px 12px rgba(239, 68, 68, 0.25);
+}
+
+.past-round-score-badge.score-zero {
+    background: #1e293b;
+    border-color: rgba(148, 163, 184, 0.45);
+    color: var(--text-secondary);
+}
+
+.player-card.viewing-past-round .dealer-badge {
+    display: none;
+}
+
 /* Animated Outer Glow for Dealer - Layered to coexist with score borders */
 .player-card.is-dealer {
     z-index: 10;
@@ -987,6 +1032,12 @@ header {
         position: absolute;
         width: 160px;
         padding: 1rem 0.5rem;
+    }
+
+    .past-round-score-badge {
+        font-size: 0.65rem;
+        padding: 2px 7px;
+        top: -11px;
     }
 
     /* Okey Table Positions for Mobile */

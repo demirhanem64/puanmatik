@@ -263,6 +263,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // --- UI Updates ---
     function updateUI() {
         const viewedRoundIsPat = isPatRound(gameState.viewedRound);
+        const isViewingPastRound = gameState.viewedRound < gameState.round;
 
         if (roundCounter) {
             roundCounter.textContent = gameState.viewedRound;
@@ -290,7 +291,12 @@ document.addEventListener('DOMContentLoaded', () => {
             const scoreEl = document.getElementById(`score-${player.id}`);
             const nameEl = document.getElementById(`name-${player.id}`);
             const historyPreview = document.getElementById(`history-preview-${player.id}`);
+            const roundScoreBadge = document.getElementById(`round-score-${player.id}`);
             const card = document.querySelector(`.player-card[data-player-id="${player.id}"]`);
+
+            const roundHistory = player.history.filter(
+                h => h.round === gameState.viewedRound && isValidHistoryEntry(h)
+            );
 
             if (scoreEl) scoreEl.textContent = player.score;
             if (nameEl) nameEl.textContent = player.name;
@@ -298,6 +304,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (card) {
                 // Remove existing highlights
                 card.classList.remove('card-highest', 'card-lowest');
+                card.classList.toggle('viewing-past-round', isViewingPastRound);
                 
                 if (!allZero) {
                     if (player.score === maxScore) {
@@ -309,11 +316,26 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             }
 
+            if (roundScoreBadge) {
+                roundScoreBadge.classList.remove('score-negative', 'score-positive', 'score-zero');
+                if (isViewingPastRound) {
+                    const roundNetScore = roundHistory.reduce((sum, item) => sum + getEntryDelta(item), 0);
+                    roundScoreBadge.textContent = `${gameState.viewedRound}. Tur: ${formatSignedScore(roundNetScore)}`;
+                    if (roundNetScore < 0) {
+                        roundScoreBadge.classList.add('score-negative');
+                    } else if (roundNetScore > 0) {
+                        roundScoreBadge.classList.add('score-positive');
+                    } else {
+                        roundScoreBadge.classList.add('score-zero');
+                    }
+                    roundScoreBadge.style.display = 'inline-flex';
+                } else {
+                    roundScoreBadge.textContent = '';
+                    roundScoreBadge.style.display = 'none';
+                }
+            }
+
             if (historyPreview) {
-                // Filter history by viewed round
-                const roundHistory = player.history.filter(
-                    h => h.round === gameState.viewedRound && isValidHistoryEntry(h)
-                );
                 const allItems = roundHistory.slice().reverse();
                 const fragment = document.createDocumentFragment();
 
